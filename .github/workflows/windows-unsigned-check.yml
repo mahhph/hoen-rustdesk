@@ -1,0 +1,40 @@
+name: Windows unsigned build check
+on:
+  push:
+    branches: [codex/signpath-readiness]
+    paths: [.github/workflows/windows-unsigned-check.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'mahhph/hoen-rustdesk' && github.event.repository.private == false && github.event.repository.visibility == 'public'
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      VCPKG_DISABLE_METRICS: '1'
+      VCPKG_BINARY_SOURCES: clear
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Build public source without signing or uploading
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:LIBCLANG_PATH = Join-Path $env:ProgramFiles 'LLVM/bin'
+          if (!(Test-Path "$env:LIBCLANG_PATH/libclang.dll")) { throw 'Missing libclang' }
+          $env:VCPKG_ROOT = Join-Path $env:RUNNER_TEMP 'ports'
+          $env:VCPKG_INSTALLED_ROOT = Join-Path $env:VCPKG_ROOT 'installed'
+          $env:VCPKG_DEFAULT_HOST_TRIPLET = 'x64-windows-static'
+          $rev = (Get-Content vcpkg.json -Raw | ConvertFrom-Json).'vcpkg-configuration'.'default-registry'.baseline
+          if ($rev -cnotmatch '^[0-9a-f]{40}$') { throw 'Missing baseline' }
+          git init -q $env:VCPKG_ROOT
+          git -C $env:VCPKG_ROOT fetch --no-tags https://github.com/microsoft/vcpkg.git $rev
+          git -C $env:VCPKG_ROOT checkout --detach $rev
+          & "$env:VCPKG_ROOT/bootstrap-vcpkg.bat" -disableMetrics
+          & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet x64-windows-static --host-triplet x64-windows-static "--x-install-root=$env:VCPKG_INSTALLED_ROOT"
+          cargo +stable build --locked --bin rustdesk --features hoen-mailbox --target x86_64-pc-windows-msvc
+          Get-FileHash target/x86_64-pc-windows-msvc/debug/rustdesk.exe -Algorithm SHA256
